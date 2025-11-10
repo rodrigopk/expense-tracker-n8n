@@ -1,0 +1,350 @@
+{
+  "name": "Weekly Summary - Expense Tracker",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ],
+      "notes": "Triggers every Monday at 9 AM"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Calculate date range for the past week\nconst now = new Date();\nconst sevenDaysAgo = new Date(now);\nsevenDaysAgo.setDate(now.getDate() - 7);\n\nconst formatDate = (date) => {\n  return date.toISOString().split('T')[0];\n};\n\nconst monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];\nconst currentMonth = monthNames[now.getMonth()];\nconst currentYear = now.getFullYear();\n\n// Handle case where week spans two months\nconst previousMonth = monthNames[sevenDaysAgo.getMonth()];\nconst previousYear = sevenDaysAgo.getFullYear();\n\nreturn [{\n  json: {\n    start_date: formatDate(sevenDaysAgo),\n    end_date: formatDate(now),\n    current_sheet: `${currentMonth} ${currentYear}`,\n    previous_sheet: previousMonth !== currentMonth ? `${previousMonth} ${previousYear}` : null,\n    week_start_display: sevenDaysAgo.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),\n    week_end_display: now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })\n  }\n}];"
+      },
+      "id": "calculate-date-range",
+      "name": "Calculate Date Range",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ],
+      "notes": "Calculate the past 7 days date range"
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": "={{ $json.current_sheet }}",
+        "options": {
+          "range": "A2:H100"
+        }
+      },
+      "id": "read-current-month",
+      "name": "Read Current Month Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        680,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "4",
+          "name": "Google Sheets OAuth2 API"
+        }
+      },
+      "notes": "Read expense data from current month's sheet"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $node['Calculate Date Range'].json.previous_sheet !== null }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-previous-month",
+      "name": "Need Previous Month?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        900,
+        300
+      ],
+      "notes": "Check if week spans two months"
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": "={{ $node['Calculate Date Range'].json.previous_sheet }}",
+        "options": {
+          "range": "A2:H100"
+        }
+      },
+      "id": "read-previous-month",
+      "name": "Read Previous Month Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1120,
+        200
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "4",
+          "name": "Google Sheets OAuth2 API"
+        }
+      },
+      "notes": "Read expense data from previous month if needed"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "mergeByPosition"
+      },
+      "id": "merge-months",
+      "name": "Merge Month Data",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        300
+      ],
+      "notes": "Combine data from both months if applicable"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Filter and analyze expenses from the past week\nconst dateRange = $node['Calculate Date Range'].json;\nconst startDate = new Date(dateRange.start_date);\nconst endDate = new Date(dateRange.end_date);\n\n// Combine all input items\nconst allExpenses = $input.all().map(item => item.json);\n\n// Filter expenses within date range\nconst weekExpenses = allExpenses.filter(expense => {\n  if (!expense.Date) return false;\n  const expenseDate = new Date(expense.Date);\n  return expenseDate >= startDate && expenseDate <= endDate;\n});\n\nif (weekExpenses.length === 0) {\n  return [{\n    json: {\n      has_expenses: false,\n      week_start: dateRange.week_start_display,\n      week_end: dateRange.week_end_display\n    }\n  }];\n}\n\n// Calculate totals\nconst totalSpent = weekExpenses.reduce((sum, exp) => sum + parseFloat(exp.Amount || 0), 0);\n\n// Group by category\nconst byCategory = {};\nweekExpenses.forEach(exp => {\n  const category = exp.Category || 'Other';\n  byCategory[category] = (byCategory[category] || 0) + parseFloat(exp.Amount || 0);\n});\n\n// Group by payment method\nconst byPaymentMethod = {};\nweekExpenses.forEach(exp => {\n  const method = exp['Payment Method'] || 'Unknown';\n  byPaymentMethod[method] = (byPaymentMethod[method] || 0) + parseFloat(exp.Amount || 0);\n});\n\n// Sort categories by amount\nconst categorySummary = Object.entries(byCategory)\n  .map(([category, amount]) => ({ category, amount }))\n  .sort((a, b) => b.amount - a.amount);\n\nconst paymentSummary = Object.entries(byPaymentMethod)\n  .map(([method, amount]) => ({ method, amount }))\n  .sort((a, b) => b.amount - a.amount);\n\nreturn [{\n  json: {\n    has_expenses: true,\n    week_start: dateRange.week_start_display,\n    week_end: dateRange.week_end_display,\n    total_spent: totalSpent.toFixed(2),\n    transaction_count: weekExpenses.length,\n    by_category: categorySummary,\n    by_payment_method: paymentSummary,\n    expenses: weekExpenses\n  }\n}];"
+      },
+      "id": "analyze-weekly-data",
+      "name": "Analyze Weekly Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        300
+      ],
+      "notes": "Filter and calculate weekly spending summaries"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.has_expenses }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-has-expenses",
+      "name": "Has Expenses?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        300
+      ],
+      "notes": "Only send email if there are expenses"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Format HTML email with expense summary\nconst data = $input.first().json;\n\n// Build category table\nlet categoryRows = data.by_category.map(cat => \n  `<tr>\n    <td style=\"padding: 8px; border-bottom: 1px solid #ddd;\">${cat.category}</td>\n    <td style=\"padding: 8px; border-bottom: 1px solid #ddd; text-align: right; font-weight: bold;\">$${cat.amount.toFixed(2)}</td>\n  </tr>`\n).join('');\n\n// Build payment method table\nlet paymentRows = data.by_payment_method.map(pm => \n  `<tr>\n    <td style=\"padding: 8px; border-bottom: 1px solid #ddd;\">${pm.method}</td>\n    <td style=\"padding: 8px; border-bottom: 1px solid #ddd; text-align: right; font-weight: bold;\">$${pm.amount.toFixed(2)}</td>\n  </tr>`\n).join('');\n\n// Build recent transactions table\nlet transactionRows = data.expenses.slice(0, 10).map(exp => \n  `<tr>\n    <td style=\"padding: 8px; border-bottom: 1px solid #ddd;\">${exp.Date}</td>\n    <td style=\"padding: 8px; border-bottom: 1px solid #ddd;\">${exp.Merchant}</td>\n    <td style=\"padding: 8px; border-bottom: 1px solid #ddd;\">${exp.Category}</td>\n    <td style=\"padding: 8px; border-bottom: 1px solid #ddd; text-align: right;\">$${parseFloat(exp.Amount).toFixed(2)}</td>\n  </tr>`\n).join('');\n\nconst htmlContent = `\n<!DOCTYPE html>\n<html>\n<head>\n  <style>\n    body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }\n    .container { max-width: 600px; margin: 0 auto; padding: 20px; }\n    .header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 30px; text-align: center; border-radius: 10px 10px 0 0; }\n    .content { background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px; }\n    .summary-box { background: white; padding: 20px; margin: 20px 0; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }\n    .total-amount { font-size: 2.5em; color: #667eea; font-weight: bold; margin: 10px 0; }\n    table { width: 100%; border-collapse: collapse; margin: 15px 0; background: white; }\n    th { background: #667eea; color: white; padding: 12px 8px; text-align: left; }\n    .footer { text-align: center; color: #666; margin-top: 30px; font-size: 0.9em; }\n  </style>\n</head>\n<body>\n  <div class=\"container\">\n    <div class=\"header\">\n      <h1>📊 Weekly Expense Summary</h1>\n      <p>${data.week_start} - ${data.week_end}</p>\n    </div>\n    \n    <div class=\"content\">\n      <div class=\"summary-box\" style=\"text-align: center;\">\n        <h2>Total Spent This Week</h2>\n        <div class=\"total-amount\">$${data.total_spent}</div>\n        <p style=\"color: #666;\">${data.transaction_count} transactions</p>\n      </div>\n      \n      <div class=\"summary-box\">\n        <h3>💰 Spending by Category</h3>\n        <table>\n          <tr>\n            <th>Category</th>\n            <th style=\"text-align: right;\">Amount</th>\n          </tr>\n          ${categoryRows}\n        </table>\n      </div>\n      \n      <div class=\"summary-box\">\n        <h3>💳 Spending by Payment Method</h3>\n        <table>\n          <tr>\n            <th>Payment Method</th>\n            <th style=\"text-align: right;\">Amount</th>\n          </tr>\n          ${paymentRows}\n        </table>\n      </div>\n      \n      <div class=\"summary-box\">\n        <h3>📝 Recent Transactions</h3>\n        <table>\n          <tr>\n            <th>Date</th>\n            <th>Merchant</th>\n            <th>Category</th>\n            <th style=\"text-align: right;\">Amount</th>\n          </tr>\n          ${transactionRows}\n        </table>\n        ${data.expenses.length > 10 ? `<p style=\"color: #666; font-style: italic;\">... and ${data.expenses.length - 10} more transactions</p>` : ''}\n      </div>\n      \n      <div class=\"footer\">\n        <p>This is an automated summary from your Expense Tracker</p>\n        <p>Generated by n8n Workflow</p>\n      </div>\n    </div>\n  </div>\n</body>\n</html>\n`;\n\nreturn [{\n  json: {\n    subject: `Weekly Expense Summary: $${data.total_spent} (${data.week_start} - ${data.week_end})`,\n    html_content: htmlContent,\n    text_content: `Weekly Expense Summary\\n\\nPeriod: ${data.week_start} - ${data.week_end}\\nTotal Spent: $${data.total_spent}\\nTransactions: ${data.transaction_count}\\n\\nView the full summary in the HTML version of this email.`\n  }\n}];"
+      },
+      "id": "format-email",
+      "name": "Format Email Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        200
+      ],
+      "notes": "Generate HTML email with formatted tables and summary"
+    },
+    {
+      "parameters": {
+        "sendTo": "your-email@example.com",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html_content }}",
+        "options": {}
+      },
+      "id": "send-email",
+      "name": "Send Weekly Summary Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        200
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "5",
+          "name": "Gmail OAuth2 API"
+        }
+      },
+      "notes": "Send formatted email summary via Gmail"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $node['Analyze Weekly Data'].json;\nreturn [{\n  json: {\n    message: `No expenses found for the week of ${data.week_start} - ${data.week_end}`\n  }\n}];"
+      },
+      "id": "no-expenses-log",
+      "name": "Log No Expenses",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        400
+      ],
+      "notes": "Log when no expenses are found for the week"
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Calculate Date Range",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Date Range": {
+      "main": [
+        [
+          {
+            "node": "Read Current Month Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Current Month Sheet": {
+      "main": [
+        [
+          {
+            "node": "Need Previous Month?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Need Previous Month?": {
+      "main": [
+        [
+          {
+            "node": "Read Previous Month Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Merge Month Data",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read Previous Month Sheet": {
+      "main": [
+        [
+          {
+            "node": "Merge Month Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Month Data": {
+      "main": [
+        [
+          {
+            "node": "Analyze Weekly Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Weekly Data": {
+      "main": [
+        [
+          {
+            "node": "Has Expenses?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Expenses?": {
+      "main": [
+        [
+          {
+            "node": "Format Email Content",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log No Expenses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Email Content": {
+      "main": [
+        [
+          {
+            "node": "Send Weekly Summary Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "pinData": {},
+  "meta": {
+    "instanceId": "expense-tracker-instance"
+  },
+  "id": "weekly-summary-workflow"
+}

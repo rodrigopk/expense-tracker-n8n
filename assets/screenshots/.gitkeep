@@ -1,0 +1,19 @@
+# Screenshots Directory
+
+This directory is for storing workflow screenshots and visual documentation.
+
+Add your screenshots here:
+- n8n workflow canvas views
+- Telegram bot interactions
+- Google Sheets examples
+- Email summary examples
+- Mobile app screenshots
+
+Recommended naming:
+- `01-telegram-receipt-submission.png`
+- `02-processing-message.png`
+- `03-success-confirmation.png`
+- `04-google-sheets-entry.png`
+- `05-google-drive-folder.png`
+- `06-weekly-email-summary.png`
+- `07-n8n-workflow-canvas.png`

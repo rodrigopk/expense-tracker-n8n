@@ -1,0 +1,858 @@
+{
+  "name": "Receipt Processing - Expense Tracker",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ]
+      },
+      "id": "telegram-trigger",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "expense-tracker-telegram",
+      "credentials": {
+        "telegramApi": {
+          "id": "1",
+          "name": "Telegram Bot API"
+        }
+      },
+      "notes": "Listens for incoming Telegram messages with photos"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.message.photo !== undefined }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-photo-exists",
+      "name": "Check Photo Exists",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        460,
+        300
+      ],
+      "notes": "Verify that the message contains a photo"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.message.chat.id }}",
+        "text": "🔄 Processing your receipt... Please wait.",
+        "additionalFields": {}
+      },
+      "id": "send-processing-message",
+      "name": "Send Processing Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        680,
+        200
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "1",
+          "name": "Telegram Bot API"
+        }
+      },
+      "notes": "Send acknowledgment message to user"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.message.chat.id }}",
+        "text": "⚠️ Please send a photo of your receipt.",
+        "additionalFields": {}
+      },
+      "id": "send-no-photo-message",
+      "name": "Send No Photo Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        680,
+        400
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "1",
+          "name": "Telegram Bot API"
+        }
+      },
+      "notes": "Inform user that a photo is required"
+    },
+    {
+      "parameters": {
+        "fileId": "={{ $node['Telegram Trigger'].json.message.photo[$node['Telegram Trigger'].json.message.photo.length - 1].file_id }}"
+      },
+      "id": "download-receipt",
+      "name": "Download Receipt",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        900,
+        200
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "1",
+          "name": "Telegram Bot API"
+        }
+      },
+      "notes": "Download the highest resolution photo from Telegram"
+    },
+    {
+      "parameters": {
+        "resource": "image",
+        "operation": "analyze",
+        "model": "gpt-4-vision-preview",
+        "prompt": "Analyze this receipt image and extract the following information in JSON format:\n- total_cost: The total amount spent (number only, no currency symbol)\n- currency: The currency used (e.g., CAD, USD)\n- category: The category of purchase. Choose from: Groceries, Clothing, Eating Out, Transportation, Entertainment, Healthcare, Utilities, Other\n- payment_method: Choose from: Cash, Credit Card, Debit Card\n- card_last_4: Last 4 digits of card if visible (string)\n- card_flag: Card brand if visible (Visa, Mastercard, Amex, Discover, etc.)\n- merchant_name: Name of the store/merchant\n- date: Purchase date in YYYY-MM-DD format if visible\n\nReturn ONLY valid JSON with no markdown formatting or additional text. If information is not available, use null for that field.",
+        "inputType": "binary",
+        "binaryPropertyName": "data",
+        "options": {
+          "maxTokens": 500
+        }
+      },
+      "id": "analyze-receipt",
+      "name": "Analyze Receipt with AI",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        200
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "2",
+          "name": "OpenAI API"
+        }
+      },
+      "notes": "Extract expense data from receipt using GPT-4 Vision"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Parse AI response and validate data\nconst aiResponse = $input.first().json.text;\nlet expenseData;\n\ntry {\n  // Remove markdown code blocks if present\n  const cleanedResponse = aiResponse.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  expenseData = JSON.parse(cleanedResponse);\n} catch (error) {\n  throw new Error('Failed to parse AI response as JSON');\n}\n\n// Validate required fields\nif (!expenseData.total_cost || isNaN(parseFloat(expenseData.total_cost))) {\n  throw new Error('Invalid or missing total_cost in receipt');\n}\n\n// Set defaults\nexpenseData.currency = expenseData.currency || 'CAD';\nexpenseData.category = expenseData.category || 'Other';\nexpenseData.payment_method = expenseData.payment_method || 'Unknown';\nexpenseData.merchant_name = expenseData.merchant_name || 'Unknown Merchant';\nexpenseData.date = expenseData.date || new Date().toISOString().split('T')[0];\n\n// Format card details\nlet cardDetails = '';\nif (expenseData.card_last_4 || expenseData.card_flag) {\n  cardDetails = `${expenseData.card_flag || ''} ${expenseData.card_last_4 ? '****' + expenseData.card_last_4 : ''}`.trim();\n}\n\n// Generate month-based names\nconst receiptDate = new Date(expenseData.date);\nconst monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];\nconst monthName = monthNames[receiptDate.getMonth()];\nconst year = receiptDate.getFullYear();\n\nconst sheetName = `${monthName} ${year}`;\nconst folderName = `Expenses_${monthName}_${year}`;\n\n// Generate unique filename\nconst timestamp = Date.now();\nconst merchantSlug = expenseData.merchant_name.replace(/[^a-zA-Z0-9]/g, '_');\nconst filename = `receipt_${expenseData.date}_${merchantSlug}_${timestamp}.jpg`;\n\n// Get original Telegram data\nconst telegramData = $node['Telegram Trigger'].json;\n\nreturn [{\n  json: {\n    ...expenseData,\n    card_details: cardDetails,\n    sheet_name: sheetName,\n    folder_name: folderName,\n    filename: filename,\n    chat_id: telegramData.message.chat.id,\n    processing_message_id: $node['Send Processing Message'].json.message_id\n  },\n  binary: {\n    data: $input.first().binary.data\n  }\n}];"
+      },
+      "id": "parse-and-validate",
+      "name": "Parse and Validate Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        200
+      ],
+      "notes": "Parse AI response, validate data, and prepare for storage"
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "name": "={{ $json.folder_name }}",
+        "options": {
+          "fields": [
+            "id",
+            "name"
+          ]
+        }
+      },
+      "id": "check-drive-folder",
+      "name": "Check Drive Folder Exists",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1560,
+        200
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "3",
+          "name": "Google Drive OAuth2 API"
+        }
+      },
+      "notes": "Check if monthly expense folder exists in Google Drive"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.length }}",
+              "operation": "equal",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "id": "folder-needs-creation",
+      "name": "Folder Needs Creation?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        200
+      ],
+      "notes": "Determine if we need to create a new folder"
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "name": "={{ $node['Parse and Validate Data'].json.folder_name }}",
+        "options": {}
+      },
+      "id": "create-drive-folder",
+      "name": "Create Drive Folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2000,
+        100
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "3",
+          "name": "Google Drive OAuth2 API"
+        }
+      },
+      "notes": "Create new monthly folder in Google Drive"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Merge folder ID from either check or create operation\nconst parseData = $node['Parse and Validate Data'].json;\nconst folderCheck = $node['Check Drive Folder Exists'].json;\n\nlet folderId;\nif (folderCheck && folderCheck.length > 0) {\n  folderId = folderCheck[0].id;\n} else {\n  const createResult = $node['Create Drive Folder'].json;\n  folderId = createResult.id;\n}\n\nreturn [{\n  json: {\n    ...parseData,\n    folder_id: folderId\n  },\n  binary: {\n    data: $node['Parse and Validate Data'].binary.data\n  }\n}];"
+      },
+      "id": "merge-folder-id",
+      "name": "Merge Folder ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        200
+      ],
+      "notes": "Combine folder ID from check or create operations"
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "name": "={{ $json.filename }}",
+        "resolveData": true,
+        "options": {
+          "parentId": "={{ $json.folder_id }}"
+        }
+      },
+      "id": "upload-to-drive",
+      "name": "Upload Receipt to Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2440,
+        200
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "3",
+          "name": "Google Drive OAuth2 API"
+        }
+      },
+      "notes": "Upload receipt image to Google Drive"
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": "={{ $json.sheet_name }}",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.date }}",
+            "Merchant": "={{ $json.merchant_name }}",
+            "Category": "={{ $json.category }}",
+            "Payment Method": "={{ $json.payment_method }}",
+            "Card Details": "={{ $json.card_details }}",
+            "Amount": "={{ parseFloat($json.total_cost) }}",
+            "Receipt Link": "={{ $json.webViewLink }}"
+          }
+        },
+        "options": {
+          "useAppend": true,
+          "createSheet": true
+        }
+      },
+      "id": "append-to-sheets",
+      "name": "Append to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        2660,
+        200
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "4",
+          "name": "Google Sheets OAuth2 API"
+        }
+      },
+      "notes": "Add expense entry to monthly Google Sheet"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": "={{ $json.sheet_name }}",
+        "range": "A1:H1",
+        "options": {
+          "valueInputMode": "USER_ENTERED"
+        },
+        "dataMode": "autoMapInputData",
+        "columnsUi": {
+          "columnValues": [
+            {
+              "column": "Date",
+              "value": "Date"
+            },
+            {
+              "column": "Merchant",
+              "value": "Merchant"
+            },
+            {
+              "column": "Category",
+              "value": "Category"
+            },
+            {
+              "column": "Payment Method",
+              "value": "Payment Method"
+            },
+            {
+              "column": "Card Details",
+              "value": "Card Details"
+            },
+            {
+              "column": "Amount",
+              "value": "Amount"
+            },
+            {
+              "column": "Receipt Link",
+              "value": "Receipt Link"
+            },
+            {
+              "column": "Running Total",
+              "value": "Running Total"
+            }
+          ]
+        }
+      },
+      "id": "add-headers",
+      "name": "Add Sheet Headers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        2880,
+        200
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "4",
+          "name": "Google Sheets OAuth2 API"
+        }
+      },
+      "notes": "Ensure headers exist in the sheet"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": "={{ $json.sheet_name }}",
+        "range": "A102:B115",
+        "options": {
+          "valueInputMode": "USER_ENTERED"
+        },
+        "dataMode": "defineBelow",
+        "fieldsUi": {
+          "values": [
+            {
+              "row": "SUMMARY,",
+              "column": ""
+            },
+            {
+              "row": "",
+              "column": ""
+            },
+            {
+              "row": "By Category,Amount",
+              "column": ""
+            },
+            {
+              "row": "Groceries,=SUMIF(C:C,\"Groceries\",F:F)",
+              "column": ""
+            },
+            {
+              "row": "Clothing,=SUMIF(C:C,\"Clothing\",F:F)",
+              "column": ""
+            },
+            {
+              "row": "Eating Out,=SUMIF(C:C,\"Eating Out\",F:F)",
+              "column": ""
+            },
+            {
+              "row": "Transportation,=SUMIF(C:C,\"Transportation\",F:F)",
+              "column": ""
+            },
+            {
+              "row": "Entertainment,=SUMIF(C:C,\"Entertainment\",F:F)",
+              "column": ""
+            },
+            {
+              "row": "Healthcare,=SUMIF(C:C,\"Healthcare\",F:F)",
+              "column": ""
+            },
+            {
+              "row": "Utilities,=SUMIF(C:C,\"Utilities\",F:F)",
+              "column": ""
+            },
+            {
+              "row": "Other,=SUMIF(C:C,\"Other\",F:F)",
+              "column": ""
+            },
+            {
+              "row": "",
+              "column": ""
+            },
+            {
+              "row": "TOTAL,=SUM(B104:B111)",
+              "column": ""
+            }
+          ]
+        }
+      },
+      "id": "update-summary",
+      "name": "Update Summary Section",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        3100,
+        200
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "4",
+          "name": "Google Sheets OAuth2 API"
+        }
+      },
+      "notes": "Update summary formulas for category breakdown"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "messageId": "={{ $json.processing_message_id }}",
+        "additionalFields": {}
+      },
+      "id": "delete-processing-message",
+      "name": "Delete Processing Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        3320,
+        200
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "1",
+          "name": "Telegram Bot API"
+        }
+      },
+      "notes": "Remove the 'Processing...' message"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "=✅ Receipt processed successfully!\n\n💰 Amount: {{ $json.total_cost }} {{ $json.currency }}\n🏪 Merchant: {{ $json.merchant_name }}\n📂 Category: {{ $json.category }}\n💳 Payment: {{ $json.payment_method }}{{ $json.card_details ? ' - ' + $json.card_details : '' }}\n📅 Date: {{ $json.date }}\n\n🔗 [View Receipt]({{ $json.webViewLink }})",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "send-success-message",
+      "name": "Send Success Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        3540,
+        200
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "1",
+          "name": "Telegram Bot API"
+        }
+      },
+      "notes": "Send confirmation with expense details to user"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Error handler - formats error message based on error type\nconst error = $input.first().json.error;\nconst chatId = $node['Telegram Trigger'].json.message.chat.id;\nconst processingMessageId = $node['Send Processing Message']?.json?.message_id;\n\nlet errorMessage = '';\nconst errorString = error.message || error.toString();\n\nif (errorString.includes('parse') || errorString.includes('JSON')) {\n  errorMessage = '❌ Could not read the receipt clearly. Please try again with:\\n\\n📸 Better lighting\\n🔍 Higher resolution\\n📏 Receipt fully visible\\n💡 Less glare/shadows';\n} else if (errorString.includes('Google') || errorString.includes('Drive') || errorString.includes('Sheets')) {\n  errorMessage = '❌ Error connecting to Google services. Please try again in a moment.\\n\\nIf the issue persists, contact the administrator.';\n} else if (errorString.includes('network') || errorString.includes('timeout')) {\n  errorMessage = '❌ Network error occurred. Please try again.';\n} else {\n  errorMessage = `❌ An error occurred while processing your receipt.\\n\\nError: ${errorString.substring(0, 100)}`;\n}\n\nreturn [{\n  json: {\n    chat_id: chatId,\n    processing_message_id: processingMessageId,\n    error_message: errorMessage,\n    error_details: errorString\n  }\n}];"
+      },
+      "id": "format-error",
+      "name": "Format Error Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        400
+      ],
+      "notes": "Format user-friendly error messages based on error type"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "messageId": "={{ $json.processing_message_id }}",
+        "additionalFields": {}
+      },
+      "id": "delete-processing-on-error",
+      "name": "Delete Processing Message (Error)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        400
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "1",
+          "name": "Telegram Bot API"
+        }
+      },
+      "notes": "Remove processing message on error"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.error_message }}",
+        "additionalFields": {}
+      },
+      "id": "send-error-message",
+      "name": "Send Error Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        400
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "1",
+          "name": "Telegram Bot API"
+        }
+      },
+      "notes": "Send user-friendly error message"
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Check Photo Exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Photo Exists": {
+      "main": [
+        [
+          {
+            "node": "Send Processing Message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send No Photo Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Processing Message": {
+      "main": [
+        [
+          {
+            "node": "Download Receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Receipt": {
+      "main": [
+        [
+          {
+            "node": "Analyze Receipt with AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Receipt with AI": {
+      "main": [
+        [
+          {
+            "node": "Parse and Validate Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse and Validate Data": {
+      "main": [
+        [
+          {
+            "node": "Check Drive Folder Exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Drive Folder Exists": {
+      "main": [
+        [
+          {
+            "node": "Folder Needs Creation?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Folder Needs Creation?": {
+      "main": [
+        [
+          {
+            "node": "Create Drive Folder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Merge Folder ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Drive Folder": {
+      "main": [
+        [
+          {
+            "node": "Merge Folder ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Folder ID": {
+      "main": [
+        [
+          {
+            "node": "Upload Receipt to Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Receipt to Drive": {
+      "main": [
+        [
+          {
+            "node": "Append to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Add Sheet Headers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add Sheet Headers": {
+      "main": [
+        [
+          {
+            "node": "Update Summary Section",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Summary Section": {
+      "main": [
+        [
+          {
+            "node": "Delete Processing Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete Processing Message": {
+      "main": [
+        [
+          {
+            "node": "Send Success Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Receipt": {
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Receipt with AI": {
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse and Validate Data": {
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Drive Folder Exists": {
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Drive Folder": {
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Receipt to Drive": {
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append to Google Sheets": {
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error Message": {
+      "main": [
+        [
+          {
+            "node": "Delete Processing Message (Error)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete Processing Message (Error)": {
+      "main": [
+        [
+          {
+            "node": "Send Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "pinData": {},
+  "meta": {
+    "instanceId": "expense-tracker-instance"
+  },
+  "id": "receipt-processing-workflow"
+}
