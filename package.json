@@ -1,0 +1,36 @@
+{
+  "name": "expense-tracker-n8n",
+  "version": "0.0.11",
+  "description": "Automated expense tracking system built with n8n",
+  "main": "index.js",
+  "scripts": {
+    "test": "jest",
+    "test:watch": "jest --watch",
+    "test:coverage": "jest --coverage",
+    "sync": "node scripts/sync-nodes.js",
+    "sync:check": "node scripts/sync-nodes.js --check-only",
+    "sync:debug": "node scripts/sync-nodes.js --with-logs"
+  },
+  "keywords": [
+    "n8n",
+    "expense-tracker",
+    "automation",
+    "telegram",
+    "openai"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "jest": "^29.7.0"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "collectCoverageFrom": [
+      "nodes/**/*.js"
+    ],
+    "coverageDirectory": "coverage",
+    "testMatch": [
+      "**/tests/**/*.test.js"
+    ]
+  }
+}

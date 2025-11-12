@@ -91,6 +91,8 @@
     },
     {
       "parameters": {
+        "resource": "file",
+        "operation": "get",
         "fileId": "={{ $node['Telegram Trigger'].json.message.photo[$node['Telegram Trigger'].json.message.photo.length - 1].file_id }}"
       },
       "id": "download-receipt",
@@ -113,18 +115,22 @@
       "parameters": {
         "resource": "image",
         "operation": "analyze",
-        "model": "gpt-4-vision-preview",
-        "prompt": "Analyze this receipt image and extract the following information in JSON format:\n- total_cost: The total amount spent (number only, no currency symbol)\n- currency: The currency used (e.g., CAD, USD)\n- category: The category of purchase. Choose from: Groceries, Clothing, Eating Out, Transportation, Entertainment, Healthcare, Utilities, Other\n- payment_method: Choose from: Cash, Credit Card, Debit Card\n- card_last_4: Last 4 digits of card if visible (string)\n- card_flag: Card brand if visible (Visa, Mastercard, Amex, Discover, etc.)\n- merchant_name: Name of the store/merchant\n- date: Purchase date in YYYY-MM-DD format if visible\n\nReturn ONLY valid JSON with no markdown formatting or additional text. If information is not available, use null for that field.",
-        "inputType": "binary",
-        "binaryPropertyName": "data",
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list",
+          "cachedResultName": "GPT-4O"
+        },
+        "text": "Analyze this receipt image and extract the following information in JSON format:\n- total_cost: The total amount spent (number only, no currency symbol)\n- currency: The currency used (e.g., CAD, USD)\n- category: The category of purchase. Choose from: Groceries, Clothing, Eating Out, Transportation, Entertainment, Healthcare, Utilities, Other\n- payment_method: Choose from: Cash, Credit Card, Debit Card\n- card_last_4: Last 4 digits of card if visible (string)\n- card_flag: Card brand if visible (Visa, Mastercard, Amex, Discover, etc.)\n- merchant_name: Name of the store/merchant\n- date: Purchase date in YYYY-MM-DD format if visible\n\nReturn ONLY valid JSON with no markdown formatting or additional text. If information is not available, use null for that field.",
+        "inputType": "base64",
         "options": {
           "maxTokens": 500
         }
       },
       "id": "analyze-receipt",
       "name": "Analyze Receipt with AI",
-      "type": "n8n-nodes-base.openAi",
-      "typeVersion": 1,
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2,
       "position": [
         1120,
         200
@@ -140,7 +146,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// Parse AI response and validate data\nconst aiResponse = $input.first().json.text;\nlet expenseData;\n\ntry {\n  // Remove markdown code blocks if present\n  const cleanedResponse = aiResponse.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  expenseData = JSON.parse(cleanedResponse);\n} catch (error) {\n  throw new Error('Failed to parse AI response as JSON');\n}\n\n// Validate required fields\nif (!expenseData.total_cost || isNaN(parseFloat(expenseData.total_cost))) {\n  throw new Error('Invalid or missing total_cost in receipt');\n}\n\n// Set defaults\nexpenseData.currency = expenseData.currency || 'CAD';\nexpenseData.category = expenseData.category || 'Other';\nexpenseData.payment_method = expenseData.payment_method || 'Unknown';\nexpenseData.merchant_name = expenseData.merchant_name || 'Unknown Merchant';\nexpenseData.date = expenseData.date || new Date().toISOString().split('T')[0];\n\n// Format card details\nlet cardDetails = '';\nif (expenseData.card_last_4 || expenseData.card_flag) {\n  cardDetails = `${expenseData.card_flag || ''} ${expenseData.card_last_4 ? '****' + expenseData.card_last_4 : ''}`.trim();\n}\n\n// Generate month-based names\nconst receiptDate = new Date(expenseData.date);\nconst monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];\nconst monthName = monthNames[receiptDate.getMonth()];\nconst year = receiptDate.getFullYear();\n\nconst sheetName = `${monthName} ${year}`;\nconst folderName = `Expenses_${monthName}_${year}`;\n\n// Generate unique filename\nconst timestamp = Date.now();\nconst merchantSlug = expenseData.merchant_name.replace(/[^a-zA-Z0-9]/g, '_');\nconst filename = `receipt_${expenseData.date}_${merchantSlug}_${timestamp}.jpg`;\n\n// Get original Telegram data\nconst telegramData = $node['Telegram Trigger'].json;\n\nreturn [{\n  json: {\n    ...expenseData,\n    card_details: cardDetails,\n    sheet_name: sheetName,\n    folder_name: folderName,\n    filename: filename,\n    chat_id: telegramData.message.chat.id,\n    processing_message_id: $node['Send Processing Message'].json.message_id\n  },\n  binary: {\n    data: $input.first().binary.data\n  }\n}];"
+        "jsCode": "// ============================================================================\n// HELPER FUNCTIONS\n// ============================================================================\n\n/**\n * Extracts AI response text from various possible OpenAI/Langchain response structures.\n * @param {Object} item - The input item from n8n\n * @returns {string} The extracted AI response text\n * @throws {Error} If no valid text response is found\n */\nfunction extractAIResponse(item) {\n  // Handle case where item.json is an array (double-nested structure)\n  let responseData = item.json;\n  if (Array.isArray(item.json) && item.json.length > 0) {\n    responseData = item.json[0];\n  }\n\n  let aiResponse = '';\n\n  // Try multiple possible locations for the response text\n  if (responseData.content && Array.isArray(responseData.content) && responseData.content.length > 0) {\n    // Langchain node structure: content[0].text or content[0].output_text\n    aiResponse = responseData.content[0].text || responseData.content[0].output_text || '';\n  } else if (responseData.text) {\n    // Direct text property\n    aiResponse = responseData.text;\n  } else if (responseData.message) {\n    // Message property\n    aiResponse = responseData.message;\n  } else if (responseData.output) {\n    // Output property\n    aiResponse = responseData.output;\n  } else if (typeof responseData === 'string') {\n    // Entire json is the response\n    aiResponse = responseData;\n  }\n\n  // Check if we got a valid response\n  if (!aiResponse || typeof aiResponse !== 'string') {\n    // Provide detailed debugging information\n    const debugInfo = {\n      hasContent: !!responseData.content,\n      contentLength: responseData.content ? responseData.content.length : 0,\n      contentFirstItem: responseData.content && responseData.content[0] ? Object.keys(responseData.content[0]) : null,\n      hasText: !!responseData.text,\n      hasMessage: !!responseData.message,\n      jsonKeys: Object.keys(responseData || {}),\n      isArray: Array.isArray(item.json),\n      arrayLength: Array.isArray(item.json) ? item.json.length : 0\n    };\n    throw new Error(`No valid text response from OpenAI. Structure: ${JSON.stringify(debugInfo)}`);\n  }\n\n  // Check for OpenAI error or welcome messages\n  if (aiResponse.includes('Welcome to the OpenAI API') || aiResponse.includes('Documentation is available')) {\n    throw new Error('OpenAI API returned a welcome message instead of analyzing the image. Please verify your API configuration and ensure GPT-4 Vision is enabled on your OpenAI account.');\n  }\n\n  return aiResponse;\n}\n\n/**\n * Parses JSON from AI response, removing markdown code blocks if present.\n * @param {string} aiResponse - The raw AI response text\n * @returns {Object} The parsed expense data\n * @throws {Error} If JSON parsing fails\n */\nfunction parseExpenseJSON(aiResponse) {\n  try {\n    // Remove markdown code blocks if present (```json ... ```)\n    const cleanedResponse = aiResponse.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n    return JSON.parse(cleanedResponse);\n  } catch (error) {\n    throw new Error(`Failed to parse AI response as JSON. Response was: ${aiResponse.substring(0, 200)}`);\n  }\n}\n\n/**\n * Validates and applies default values to expense data.\n * @param {Object} expenseData - The parsed expense data\n * @throws {Error} If required fields are invalid or missing\n */\nfunction validateAndApplyDefaults(expenseData) {\n  // Validate required fields\n  if (!expenseData.total_cost || isNaN(parseFloat(expenseData.total_cost))) {\n    throw new Error('Invalid or missing total_cost in receipt. The image may be unclear or not contain a receipt.');\n  }\n\n  // Set defaults for optional fields\n  expenseData.currency = expenseData.currency || 'CAD';\n  expenseData.category = expenseData.category || 'Other';\n  expenseData.payment_method = expenseData.payment_method || 'Unknown';\n  expenseData.merchant_name = expenseData.merchant_name || 'Unknown Merchant';\n  expenseData.date = expenseData.date || new Date().toISOString().split('T')[0];\n}\n\n/**\n * Formats card details for display (e.g., \"Visa ****1234\").\n * @param {Object} expenseData - The expense data containing card information\n * @returns {string} Formatted card details or empty string\n */\nfunction formatCardDetails(expenseData) {\n  if (!expenseData.card_last_4 && !expenseData.card_flag) {\n    return '';\n  }\n\n  const flag = expenseData.card_flag || '';\n  const last4 = expenseData.card_last_4 ? `****${expenseData.card_last_4}` : '';\n  return `${flag} ${last4}`.trim();\n}\n\n/**\n * Generates month-based names for Google Drive folder and Sheet.\n * @param {string} date - The expense date (YYYY-MM-DD format)\n * @returns {Object} Object containing sheetName and folderName\n */\nfunction generateMonthBasedNames(date) {\n  const receiptDate = new Date(date);\n  const monthNames = [\n    'January', 'February', 'March', 'April', 'May', 'June',\n    'July', 'August', 'September', 'October', 'November', 'December'\n  ];\n\n  const monthName = monthNames[receiptDate.getMonth()];\n  const year = receiptDate.getFullYear();\n\n  return {\n    sheetName: `${monthName} ${year}`,\n    folderName: `Expenses_${monthName}_${year}`\n  };\n}\n\n/**\n * Generates a unique filename for the receipt image.\n * @param {Object} expenseData - The expense data containing merchant name and date\n * @returns {string} The generated filename\n */\nfunction generateReceiptFilename(expenseData) {\n  const timestamp = Date.now();\n  const merchantSlug = expenseData.merchant_name.replace(/[^a-zA-Z0-9]/g, '_');\n  return `receipt_${expenseData.date}_${merchantSlug}_${timestamp}.jpg`;\n}\n\n/**\n * Retrieves binary data from the Download Receipt node.\n * @param {Object} nodeContext - n8n node context ($node)\n * @returns {Object} The binary data\n * @throws {Error} If binary data is not available\n */\nfunction getBinaryDataFromDownloadNode(nodeContext) {\n  const downloadReceiptNode = nodeContext['Download Receipt'];\n  const binaryData = downloadReceiptNode?.binary?.data;\n\n  if (!binaryData) {\n    throw new Error('Receipt image data is missing. The image may not have been downloaded properly.');\n  }\n\n  return binaryData;\n}\n\n// ============================================================================\n// MAIN EXECUTION CODE\n// ============================================================================\n\nconst item = $input.first();\n\n  // Step 1: Extract AI response from various possible structures\n  const aiResponse = extractAIResponse(item);\n\n  // Step 2: Parse JSON from the AI response\n  const expenseData = parseExpenseJSON(aiResponse);\n\n  // Step 3: Validate and apply defaults\n  validateAndApplyDefaults(expenseData);\n\n  // Step 4: Format card details\n  const cardDetails = formatCardDetails(expenseData);\n\n  // Step 5: Generate month-based folder and sheet names\n  const { sheetName, folderName } = generateMonthBasedNames(expenseData.date);\n\n  // Step 6: Generate unique filename\n  const filename = generateReceiptFilename(expenseData);\n\n  // Step 7: Get binary data from Download Receipt node\n  // The Langchain OpenAI node only outputs the text response, not the binary data\n  const binaryData = getBinaryDataFromDownloadNode($node);\n\n  // Step 8: Get Telegram data for chat_id and message_id\n  const telegramData = $node['Telegram Trigger'].json;\n  const processingMessageId = $node['Send Processing Message'].json.message_id;\n\n  // Step 9: Return formatted result\n  return [{\n    json: {\n      ...expenseData,\n      card_details: cardDetails,\n      sheet_name: sheetName,\n      folder_name: folderName,\n      filename: filename,\n      chat_id: telegramData.message.chat.id,\n      processing_message_id: processingMessageId\n    },\n    binary: {\n      data: binaryData\n    }\n  }];"
       },
       "id": "parse-and-validate",
       "name": "Parse and Validate Data",
@@ -154,14 +160,10 @@
     },
     {
       "parameters": {
+        "resource": "fileFolder",
         "operation": "search",
-        "name": "={{ $json.folder_name }}",
-        "options": {
-          "fields": [
-            "id",
-            "name"
-          ]
-        }
+        "queryString": "=name=\"{{ $json.folder_name }}\" and mimeType=\"application/vnd.google-apps.folder\" and trashed=false",
+        "options": {}
       },
       "id": "check-drive-folder",
       "name": "Check Drive Folder Exists",
@@ -177,14 +179,15 @@
           "name": "Google Drive OAuth2 API"
         }
       },
-      "notes": "Check if monthly expense folder exists in Google Drive"
+      "notes": "Check if monthly expense folder exists in Google Drive using File/Folder Search operation",
+      "alwaysOutputData": true
     },
     {
       "parameters": {
         "conditions": {
           "number": [
             {
-              "value1": "={{ $json.length }}",
+              "value1": "={{ $json.files ? $json.files.length : 0 }}",
               "operation": "equal",
               "value2": 0
             }
@@ -203,6 +206,18 @@
     },
     {
       "parameters": {
+        "resource": "folder",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "root",
+          "cachedResultName": "/ (Root folder)"
+        },
         "operation": "create",
         "name": "={{ $node['Parse and Validate Data'].json.folder_name }}",
         "options": {}
@@ -226,7 +241,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// Merge folder ID from either check or create operation\nconst parseData = $node['Parse and Validate Data'].json;\nconst folderCheck = $node['Check Drive Folder Exists'].json;\n\nlet folderId;\nif (folderCheck && folderCheck.length > 0) {\n  folderId = folderCheck[0].id;\n} else {\n  const createResult = $node['Create Drive Folder'].json;\n  folderId = createResult.id;\n}\n\nreturn [{\n  json: {\n    ...parseData,\n    folder_id: folderId\n  },\n  binary: {\n    data: $node['Parse and Validate Data'].binary.data\n  }\n}];"
+        "jsCode": "// ============================================================================\n// MAIN EXECUTION CODE\n// ============================================================================\n\n// Merge folder ID from either check or create operation\n  const parseData = $node['Parse and Validate Data'].json;\n  const folderCheck = $node['Check Drive Folder Exists'].json;\n\n  let folderId;\n  if (folderCheck && folderCheck.files && folderCheck.files.length > 0) {\n    folderId = folderCheck.files[0].id;\n  } else {\n    const createResult = $node['Create Drive Folder'].json;\n    folderId = createResult.id;\n  }\n\n  // Get binary data directly from Download Receipt (source of truth)\n  // This avoids issues where binary data may be corrupted/lost after Google Drive nodes\n  const downloadReceiptNode = $node['Download Receipt'];\n  if (!downloadReceiptNode) {\n    throw new Error('\"Download Receipt\" node did not execute. Cannot retrieve receipt image.');\n  }\n\n  const binaryData = downloadReceiptNode.binary?.data;\n  if (!binaryData) {\n    throw new Error('Receipt binary data is missing from \"Download Receipt\" node. The download may have failed.');\n  }\n\n  // Validate binary data structure (defensive check)\n  if (!binaryData.data || typeof binaryData.data !== 'string') {\n    throw new Error('Receipt binary data is invalid - missing or empty base64 content. The download may have failed.');\n  }\n\n  return [{\n    json: {\n      ...parseData,\n      folder_id: folderId\n    },\n    binary: {\n      data: binaryData\n    }\n  }];"
       },
       "id": "merge-folder-id",
       "name": "Merge Folder ID",
@@ -237,6 +252,109 @@
         200
       ],
       "notes": "Combine folder ID from check or create operations"
+    },
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "operation": "search",
+        "queryString": "name=\"Expenses - {{ $json.sheet_name }}\" and mimeType=\"application/vnd.google-apps.spreadsheet\" and \"{{ $json.folder_id }}\" in parents and trashed=false",
+        "options": {}
+      },
+      "id": "check-spreadsheet-exists",
+      "name": "Check Spreadsheet Exists",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2440,
+        200
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "3",
+          "name": "Google Drive OAuth2 API"
+        }
+      },
+      "notes": "Check if monthly expense spreadsheet exists in Google Drive",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.files_count }}",
+              "operation": "equal",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "id": "spreadsheet-needs-creation",
+      "name": "Spreadsheet Needs Creation?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        2660,
+        200
+      ],
+      "notes": "Determine if we need to create a new spreadsheet"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ============================================================================\n// HELPER FUNCTIONS\n// ============================================================================\n\n/**\n * Creates a minimal CSV file with headers for a new Google Sheets spreadsheet.\n * @returns {Object} Buffer containing CSV data\n */\nfunction createBlankSpreadsheetCSV() {\n  // CSV with headers only - Google Sheets will be initialized with this structure\n  const headers = 'Date,Merchant,Category,Payment Method,Card Details,Amount,Receipt Link,Running Total\\n';\n  return Buffer.from(headers, 'utf-8');\n}\n\n// ============================================================================\n// MAIN EXECUTION CODE\n// ============================================================================\n\n// Retrieve all necessary data from the Merge Folder ID node\n  // This node runs when a new spreadsheet needs to be created\n  const mergeData = $node['Merge Folder ID'].json;\n  const binaryData = $node['Merge Folder ID'].binary.data;\n\n  // Create a minimal CSV file for the spreadsheet upload\n  const csvBuffer = createBlankSpreadsheetCSV();\n\n  // Convert buffer to base64 for n8n binary data format\n  const csvBinaryData = {\n    data: csvBuffer.toString('base64'),\n    mimeType: 'text/csv',\n    fileName: 'expenses.csv',\n    fileExtension: 'csv'\n  };\n\n  // Return data with the CSV file as binary\n  // Google Drive will convert this CSV to a Google Sheets file\n  return [{\n    json: {\n      ...mergeData\n    },\n    binary: {\n      data: csvBinaryData,\n      receipt: binaryData  // Preserve the receipt image for later upload\n    }\n  }];"
+      },
+      "id": "prepare-spreadsheet-data",
+      "name": "Prepare Spreadsheet Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2770,
+        100
+      ],
+      "notes": "Creates CSV binary data for new spreadsheet upload"
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "name": "={{ 'Expenses - ' + $node['Parse and Validate Data'].json.sheet_name }}",
+        "mimeType": "application/vnd.google-apps.spreadsheet",
+        "resolveData": true,
+        "options": {
+          "parentId": "={{ $node['Merge Folder ID'].json.folder_id }}"
+        }
+      },
+      "id": "create-spreadsheet-file",
+      "name": "Create Spreadsheet File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2880,
+        100
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "3",
+          "name": "Google Drive OAuth2 API"
+        }
+      },
+      "notes": "Create new monthly spreadsheet in Google Drive"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ============================================================================\n// HELPER FUNCTIONS\n// ============================================================================\n\n/**\n * Retrieves the receipt binary data from various possible sources.\n * When a spreadsheet is created, the Prepare Spreadsheet Data node stores\n * the receipt in binary.receipt instead of binary.data (which contains the CSV).\n * @param {Object} $input - The current input item\n * @param {Object} $node - The n8n node context\n * @returns {Object} The receipt binary data\n * @throws {Error} If receipt binary data cannot be found\n */\nfunction getReceiptBinaryData($input, $node) {\n  const currentItem = $input.first();\n\n  /**\n   * Helper function to check if value is valid binary data.\n   * In n8n, binary data is an object with properties like:\n   * { data: \"base64-string\", mimeType: \"image/jpeg\", fileName: \"file.jpg\" }\n   * We need to ensure both the object exists AND has a valid 'data' property.\n   * @param {*} data - The binary data to validate\n   * @returns {boolean} True if data is valid binary data\n   */\n  const isValidBinaryData = (data) => {\n    // Check if data exists and is not empty\n    if (data === null || data === undefined || data === '') {\n      return false;\n    }\n\n    // If data is an object (which binary data should be), verify it has a valid 'data' property\n    if (typeof data === 'object') {\n      // Check if the 'data' property exists and is not empty\n      return data.data !== null && data.data !== undefined && data.data !== '';\n    }\n\n    // For backward compatibility, if it's a string, it might be the base64 data directly\n    return typeof data === 'string' && data.length > 0;\n  };\n\n  // Priority 1: Check if current item has binary.receipt (from Prepare Spreadsheet Data)\n  if (currentItem.binary && isValidBinaryData(currentItem.binary.receipt)) {\n    return currentItem.binary.receipt;\n  }\n\n  // Priority 2: Check if current item has binary.data (from Spreadsheet Needs Creation? false path)\n  if (currentItem.binary && isValidBinaryData(currentItem.binary.data)) {\n    return currentItem.binary.data;\n  }\n\n  // Priority 3: Try to get from Prepare Spreadsheet Data node (if it executed)\n  try {\n    const prepareSpreadsheetData = $node['Prepare Spreadsheet Data'];\n    if (prepareSpreadsheetData && prepareSpreadsheetData.binary && isValidBinaryData(prepareSpreadsheetData.binary.receipt)) {\n      return prepareSpreadsheetData.binary.receipt;\n    }\n  } catch (e) {\n    // Node didn't execute, continue to next fallback\n  }\n\n  // Priority 4: Fallback to Merge Folder ID node (original source)\n  try {\n    const mergeFolderData = $node['Merge Folder ID'];\n    if (mergeFolderData && mergeFolderData.binary && isValidBinaryData(mergeFolderData.binary.data)) {\n      return mergeFolderData.binary.data;\n    }\n  } catch (e) {\n    // Node data not available\n  }\n\n  // If we get here, we couldn't find the receipt data\n  throw new Error('Receipt binary data is missing. Unable to upload receipt to Google Drive.');\n}\n\n// ============================================================================\n// MAIN EXECUTION CODE\n// ============================================================================\n\n// Merge spreadsheet ID from either check or create operation\n  const mergeData = $node['Merge Folder ID'].json;\n  const spreadsheetCheck = $node['Check Spreadsheet Exists'].json;\n\n  let spreadsheetId;\n  let spreadsheetName;\n\n  if (spreadsheetCheck && spreadsheetCheck.files && spreadsheetCheck.files.length > 0) {\n    // Spreadsheet already exists\n    spreadsheetId = spreadsheetCheck.files[0].id;\n    spreadsheetName = spreadsheetCheck.files[0].name;\n  } else {\n    // Spreadsheet was just created\n    const createResult = $node['Create Spreadsheet File'].json;\n    spreadsheetId = createResult.id;\n    spreadsheetName = createResult.name;\n  }\n\n  // Get receipt binary data from the correct source\n  const receiptBinaryData = getReceiptBinaryData($input, $node);\n\n  return [{\n    json: {\n      ...mergeData,\n      spreadsheet_id: spreadsheetId,\n      spreadsheet_name: spreadsheetName\n    },\n    binary: {\n      data: receiptBinaryData\n    }\n  }];"
+      },
+      "id": "merge-spreadsheet-id",
+      "name": "Merge Spreadsheet ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3100,
+        200
+      ],
+      "notes": "Combine spreadsheet ID from check or create operations"
     },
     {
       "parameters": {
@@ -252,7 +370,7 @@
       "type": "n8n-nodes-base.googleDrive",
       "typeVersion": 3,
       "position": [
-        2440,
+        3320,
         200
       ],
       "credentials": {
@@ -268,7 +386,7 @@
         "operation": "appendOrUpdate",
         "documentId": {
           "__rl": true,
-          "value": "YOUR_SPREADSHEET_ID",
+          "value": "={{ $json.spreadsheet_id }}",
           "mode": "id"
         },
         "sheetName": "={{ $json.sheet_name }}",
@@ -310,7 +428,7 @@
         "operation": "update",
         "documentId": {
           "__rl": true,
-          "value": "YOUR_SPREADSHEET_ID",
+          "value": "={{ $json.spreadsheet_id }}",
           "mode": "id"
         },
         "sheetName": "={{ $json.sheet_name }}",
@@ -377,7 +495,7 @@
         "operation": "update",
         "documentId": {
           "__rl": true,
-          "value": "YOUR_SPREADSHEET_ID",
+          "value": "={{ $json.spreadsheet_id }}",
           "mode": "id"
         },
         "sheetName": "={{ $json.sheet_name }}",
@@ -461,6 +579,7 @@
     },
     {
       "parameters": {
+        "operation": "deleteMessage",
         "chatId": "={{ $json.chat_id }}",
         "messageId": "={{ $json.processing_message_id }}",
         "additionalFields": {}
@@ -479,7 +598,8 @@
           "name": "Telegram Bot API"
         }
       },
-      "notes": "Remove the 'Processing...' message"
+      "notes": "Remove the 'Processing...' message",
+      "continueOnFail": true
     },
     {
       "parameters": {
@@ -508,7 +628,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// Error handler - formats error message based on error type\nconst error = $input.first().json.error;\nconst chatId = $node['Telegram Trigger'].json.message.chat.id;\nconst processingMessageId = $node['Send Processing Message']?.json?.message_id;\n\nlet errorMessage = '';\nconst errorString = error.message || error.toString();\n\nif (errorString.includes('parse') || errorString.includes('JSON')) {\n  errorMessage = '❌ Could not read the receipt clearly. Please try again with:\\n\\n📸 Better lighting\\n🔍 Higher resolution\\n📏 Receipt fully visible\\n💡 Less glare/shadows';\n} else if (errorString.includes('Google') || errorString.includes('Drive') || errorString.includes('Sheets')) {\n  errorMessage = '❌ Error connecting to Google services. Please try again in a moment.\\n\\nIf the issue persists, contact the administrator.';\n} else if (errorString.includes('network') || errorString.includes('timeout')) {\n  errorMessage = '❌ Network error occurred. Please try again.';\n} else {\n  errorMessage = `❌ An error occurred while processing your receipt.\\n\\nError: ${errorString.substring(0, 100)}`;\n}\n\nreturn [{\n  json: {\n    chat_id: chatId,\n    processing_message_id: processingMessageId,\n    error_message: errorMessage,\n    error_details: errorString\n  }\n}];"
+        "jsCode": "// ============================================================================\n// HELPER FUNCTIONS\n// ============================================================================\n\n/**\n * Extracts error details from various possible error formats\n * @param {Object} item - The error item from n8n\n * @returns {string} The extracted error message\n */\nfunction extractErrorDetails(item) {\n  let errorString = '';\n\n  if (item.json.errorMessage) {\n    // n8n error output format (most common)\n    errorString = item.json.errorMessage;\n    if (item.json.errorDescription) {\n      errorString += ': ' + item.json.errorDescription;\n    }\n  } else if (item.json.error) {\n    // Nested error object\n    const error = item.json.error;\n    errorString = error.message || error.description || JSON.stringify(error);\n  } else if (item.error) {\n    // Top-level error property\n    errorString = item.error.message || item.error.description || JSON.stringify(item.error);\n  } else if (typeof item.json === 'string') {\n    // Error message is the entire json\n    errorString = item.json;\n  } else {\n    // Fallback: stringify whatever we have\n    errorString = JSON.stringify(item.json);\n  }\n\n  // Ensure we have a valid error string\n  if (!errorString || errorString === '{}' || errorString === 'null') {\n    errorString = 'Unknown error occurred';\n  }\n\n  return errorString;\n}\n\n/**\n * Attempts to retrieve chat_id from various sources in priority order\n * @param {Object} item - The error item\n * @param {Object} $node - The n8n node context\n * @returns {string|null} The chat_id or null if not found\n */\nfunction getChatId(item, $node) {\n  // Priority 1: Try Parse and Validate Data node (most reliable after parsing)\n  try {\n    if ($node['Parse and Validate Data'] && $node['Parse and Validate Data'].json) {\n      const chatId = $node['Parse and Validate Data'].json.chat_id;\n      if (chatId) return chatId;\n    }\n  } catch (e) {\n    // Continue to next fallback\n  }\n\n  // Priority 2: Try Telegram Trigger (original source)\n  try {\n    const chatId = $node['Telegram Trigger'].json.message.chat.id;\n    if (chatId) return chatId;\n  } catch (e) {\n    // Continue to next fallback\n  }\n\n  // Priority 3: Try current error item (might have chat_id if error happened late)\n  if (item.json.chat_id) {\n    return item.json.chat_id;\n  }\n\n  return null;\n}\n\n/**\n * Attempts to retrieve processing_message_id if it exists\n * @param {Object} $node - The n8n node context\n * @returns {string|null} The processing_message_id or null if not found\n */\nfunction getProcessingMessageId($node) {\n  try {\n    if ($node['Send Processing Message'] && $node['Send Processing Message'].json) {\n      return $node['Send Processing Message'].json.message_id;\n    }\n  } catch (e) {\n    // Processing message wasn't sent yet, that's ok\n  }\n  return null;\n}\n\n// ============================================================================\n// MAIN EXECUTION CODE\n// ============================================================================\n\nconst item = $input.first();\n\n  // Extract detailed error information\n  const errorDetails = extractErrorDetails(item);\n\n  // Log detailed error to console for debugging\n  console.log('[ERROR] Receipt processing failed:', {\n    timestamp: new Date().toISOString(),\n    error: errorDetails,\n    errorObject: item.json\n  });\n\n  // Get chat_id for sending error message\n  const chatId = getChatId(item, $node);\n\n  // Get processing message ID if it exists\n  const processingMessageId = getProcessingMessageId($node);\n\n  // Use a generic, user-friendly error message\n  const errorMessage = '❌ Sorry, something went wrong while processing your receipt. Please try again.\\n\\nIf the problem persists, please contact support.';\n\n  // If we can't find chat_id, log it and throw an error for admin visibility\n  if (!chatId) {\n    console.error('[ERROR] Cannot send error message to user - chat_id is missing', {\n      timestamp: new Date().toISOString(),\n      originalError: errorDetails\n    });\n    throw new Error(`Cannot send error message to user - chat_id is missing. Original error was: ${errorDetails}`);\n  }\n\n  return [{\n    json: {\n      chat_id: chatId,\n      processing_message_id: processingMessageId,\n      error_message: errorMessage,\n      error_details: errorDetails  // Kept for internal logging if needed\n    }\n  }];"
       },
       "id": "format-error",
       "name": "Format Error Message",
@@ -522,6 +642,28 @@
     },
     {
       "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.processing_message_id !== null && $json.processing_message_id !== undefined }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-processing-message-exists",
+      "name": "Processing Message Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        400
+      ],
+      "notes": "Check if processing message was sent before error"
+    },
+    {
+      "parameters": {
+        "operation": "deleteMessage",
         "chatId": "={{ $json.chat_id }}",
         "messageId": "={{ $json.processing_message_id }}",
         "additionalFields": {}
@@ -531,8 +673,8 @@
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1,
       "position": [
-        1560,
-        400
+        1780,
+        300
       ],
       "credentials": {
         "telegramApi": {
@@ -540,7 +682,8 @@
           "name": "Telegram Bot API"
         }
       },
-      "notes": "Remove processing message on error"
+      "notes": "Remove processing message on error",
+      "continueOnFail": true
     },
     {
       "parameters": {
@@ -553,7 +696,7 @@
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1,
       "position": [
-        1780,
+        2000,
         400
       ],
       "credentials": {
@@ -563,6 +706,21 @@
         }
       },
       "notes": "Send user-friendly error message"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ============================================================================\n// MAIN EXECUTION CODE\n// ============================================================================\n\n// Get the spreadsheet check results from current input\n  const checkResults = $input.first().json;\n\n  // Verify Merge Folder ID node executed\n  if (!$node['Merge Folder ID']) {\n    throw new Error('\"Merge Folder ID\" node did not execute. Cannot retrieve binary data. This indicates the workflow failed before reaching the spreadsheet check.');\n  }\n\n  // Retrieve all the data from Merge Folder ID (which has everything including binary)\n  const mergeFolderNode = $node['Merge Folder ID'];\n  const mergeData = mergeFolderNode.json;\n  const binaryData = mergeFolderNode.binary?.data;\n\n  // Verify we have the expected data structure from Merge Folder ID\n  if (!mergeData || !mergeData.folder_id) {\n    throw new Error('\"Merge Folder ID\" node output is missing required data (folder_id). The workflow may have failed at the folder check/creation step. Check that \"Parse and Validate Data\" and \"Check Drive Folder Exists\" executed successfully.');\n  }\n\n  // Verify binary data exists\n  if (!binaryData) {\n    throw new Error('Receipt binary data is missing from \"Merge Folder ID\" node. Cannot proceed with upload. Check that \"Parse and Validate Data\" has binary.data from the downloaded receipt.');\n  }\n\n  // Verify binary data has the data property (n8n binary format)\n  if (!binaryData.data) {\n    throw new Error('Receipt binary data object exists but the \"data\" property is missing or undefined. Cannot proceed with upload. This indicates corrupted binary data.');\n  }\n\n  // Handle both {} and { files: [] } from Check Spreadsheet Exists\n  // Both are valid responses - they just mean no spreadsheet was found\n  // The downstream \"Spreadsheet Needs Creation?\" IF node will handle the logic\n  const files = checkResults?.files || [];\n  const files_count = files.length;\n\n  // Return merged data: spreadsheet check results + all original data + binary\n  return [{\n    json: {\n      ...mergeData,  // All the original data (merchant, category, etc.)\n      files: files,  // Spreadsheet check results (empty array if none found)\n      files_count: files_count\n    },\n    binary: {\n      data: binaryData  // Preserve the receipt binary data\n    }\n  }];"
+      },
+      "id": "preserve-binary-after-check",
+      "name": "Preserve Binary After Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2550,
+        200
+      ],
+      "notes": "Preserves binary data after Google Drive check (Google Drive nodes don't pass through binary data)"
     }
   ],
   "connections": {
@@ -615,6 +773,15 @@
             "index": 0
           }
         ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Analyze Receipt with AI": {
@@ -622,6 +789,15 @@
         [
           {
             "node": "Parse and Validate Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
             "type": "main",
             "index": 0
           }
@@ -637,6 +813,15 @@
             "index": 0
           }
         ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Check Drive Folder Exists": {
@@ -644,6 +829,15 @@
         [
           {
             "node": "Folder Needs Creation?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
             "type": "main",
             "index": 0
           }
@@ -677,13 +871,129 @@
             "index": 0
           }
         ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Merge Folder ID": {
       "main": [
         [
           {
+            "node": "Check Spreadsheet Exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Spreadsheet Exists": {
+      "main": [
+        [
+          {
+            "node": "Preserve Binary After Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Spreadsheet Needs Creation?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Spreadsheet Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Merge Spreadsheet ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Spreadsheet Data": {
+      "main": [
+        [
+          {
+            "node": "Create Spreadsheet File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Spreadsheet File": {
+      "main": [
+        [
+          {
+            "node": "Merge Spreadsheet ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Spreadsheet ID": {
+      "main": [
+        [
+          {
             "node": "Upload Receipt to Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
             "type": "main",
             "index": 0
           }
@@ -699,6 +1009,15 @@
             "index": 0
           }
         ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Append to Google Sheets": {
@@ -706,6 +1025,15 @@
         [
           {
             "node": "Add Sheet Headers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
             "type": "main",
             "index": 0
           }
@@ -721,6 +1049,15 @@
             "index": 0
           }
         ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Update Summary Section": {
@@ -728,6 +1065,15 @@
         [
           {
             "node": "Delete Processing Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
             "type": "main",
             "index": 0
           }
@@ -745,88 +1091,29 @@
         ]
       ]
     },
-    "Download Receipt": {
-      "error": [
-        [
-          {
-            "node": "Format Error Message",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Analyze Receipt with AI": {
-      "error": [
-        [
-          {
-            "node": "Format Error Message",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Parse and Validate Data": {
-      "error": [
-        [
-          {
-            "node": "Format Error Message",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Check Drive Folder Exists": {
-      "error": [
-        [
-          {
-            "node": "Format Error Message",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Create Drive Folder": {
-      "error": [
-        [
-          {
-            "node": "Format Error Message",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Upload Receipt to Drive": {
-      "error": [
-        [
-          {
-            "node": "Format Error Message",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Append to Google Sheets": {
-      "error": [
-        [
-          {
-            "node": "Format Error Message",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Format Error Message": {
       "main": [
         [
           {
+            "node": "Processing Message Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Processing Message Exists?": {
+      "main": [
+        [
+          {
             "node": "Delete Processing Message (Error)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Error Message",
             "type": "main",
             "index": 0
           }
@@ -838,6 +1125,26 @@
         [
           {
             "node": "Send Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preserve Binary After Check": {
+      "main": [
+        [
+          {
+            "node": "Spreadsheet Needs Creation?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "error": [
+        [
+          {
+            "node": "Format Error Message",
             "type": "main",
             "index": 0
           }

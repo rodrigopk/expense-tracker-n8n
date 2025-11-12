@@ -347,7 +347,13 @@ Go through each node and update:
 
 **Analyze Receipt with AI Node**:
 - Select credential: `OpenAI GPT-4`
-- Verify model is `gpt-4-vision-preview`
+- Verify configuration:
+  - Resource: `image`
+  - Operation: `analyze` (for langchain node) or `analyzeImage` (for legacy node)
+  - Model: `gpt-4-vision-preview` (or `gpt-4o`)
+  - Input Type: `binary`
+  - Input Data Field Name: `data`
+- Note: The workflow supports both the legacy OpenAI node and the newer langchain-based OpenAI node
 
 **All Google Drive Nodes**:
 - Select credential: `Google Drive - Expenses`
@@ -482,6 +488,84 @@ expenseData.currency = expenseData.currency || 'USD'; // Change from CAD
 2. Add column to Google Sheets
 3. Update "Append to Google Sheets" node mapping
 4. Update email template if desired
+
+---
+
+## Development Setup (For Contributors)
+
+If you plan to modify custom code nodes or contribute to development:
+
+### Step 1: Install Dependencies
+
+```bash
+cd expense-tracker-n8n
+npm install
+```
+
+This installs Jest and other development dependencies.
+
+### Step 2: Understanding the Structure
+
+Custom code nodes are extracted into separate files:
+
+```
+nodes/
+├── parse-and-validate.js      # Main parsing logic
+├── merge-folder-id.js          # Folder ID management
+└── format-error.js             # Error handling
+
+tests/
+├── parse-and-validate.test.js  # Tests for parsing
+├── merge-folder-id.test.js     # Tests for folder logic
+└── format-error.test.js        # Tests for errors
+```
+
+### Step 3: Making Changes
+
+1. **Edit code** in `nodes/` directory
+2. **Update tests** in `tests/` directory
+3. **Run tests**: `npm test`
+4. **Sync to workflow**: `npm run sync`
+5. **Import** updated workflow to n8n
+
+### Step 4: Testing Workflow
+
+```bash
+# Run all tests
+npm test
+
+# Run tests in watch mode (auto-rerun on changes)
+npm test:watch
+
+# Generate coverage report
+npm test:coverage
+```
+
+### Step 5: Syncing Changes
+
+```bash
+# Check which nodes need syncing
+npm run sync:check
+
+# Sync code to workflow (runs tests first)
+npm run sync
+```
+
+The sync script will:
+- Run all tests to ensure quality
+- Update the workflow JSON file
+- Show which nodes were synced
+
+### Step 6: Importing to n8n
+
+After syncing:
+1. Open n8n
+2. Go to your workflow
+3. Click menu → "Import from File"
+4. Select `workflows/receipt-processing.json`
+5. Test with a receipt
+
+For detailed development documentation, see [nodes/README.md](../nodes/README.md).
 
 ---
 

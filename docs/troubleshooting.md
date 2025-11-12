@@ -4,14 +4,72 @@ Comprehensive solutions to common issues you may encounter with the expense trac
 
 ## Table of Contents
 
-1. [Telegram Issues](#telegram-issues)
-2. [OpenAI / Receipt Analysis Issues](#openai--receipt-analysis-issues)
-3. [Google Sheets Issues](#google-sheets-issues)
-4. [Google Drive Issues](#google-drive-issues)
-5. [Gmail / Email Issues](#gmail--email-issues)
-6. [Workflow Execution Issues](#workflow-execution-issues)
-7. [Data Quality Issues](#data-quality-issues)
-8. [Performance Issues](#performance-issues)
+1. [Using Debug Logging](#using-debug-logging)
+2. [Telegram Issues](#telegram-issues)
+3. [OpenAI / Receipt Analysis Issues](#openai--receipt-analysis-issues)
+4. [Google Sheets Issues](#google-sheets-issues)
+5. [Google Drive Issues](#google-drive-issues)
+6. [Gmail / Email Issues](#gmail--email-issues)
+7. [Workflow Execution Issues](#workflow-execution-issues)
+8. [Data Quality Issues](#data-quality-issues)
+9. [Performance Issues](#performance-issues)
+
+---
+
+## Using Debug Logging
+
+When troubleshooting complex issues, enable debug logging to see detailed execution information:
+
+### Quick Start
+
+```bash
+# 1. Clone/navigate to the repository
+cd expense-tracker-n8n
+
+# 2. Enable debug logs
+npm run sync:debug
+
+# 3. Import updated workflow to n8n
+# (Go to workflow → Import from File → receipt-processing.json)
+
+# 4. Run the workflow and check execution logs in n8n
+```
+
+### What You'll See
+
+Debug logs appear in n8n execution output with timestamps and context:
+
+```
+[DEBUG] 2025-11-10T10:30:45.123Z Parse And Validate: Execution started
+[DEBUG] 2025-11-10T10:30:45.234Z Parse And Validate: AI response extracted {type: "string", length: 234...}
+[DEBUG] 2025-11-10T10:30:45.345Z Parse And Validate: Expense data parsed {total_cost: 45.28...}
+```
+
+### When to Use
+
+- Investigating errors with unclear root cause
+- Understanding data flow issues
+- Debugging OpenAI response structure changes
+- Capturing state before errors occur
+- Troubleshooting intermittent failures
+
+### After Debugging
+
+Remove debug logs from production:
+
+```bash
+npm run sync
+# Then re-import the workflow to n8n
+```
+
+### Full Documentation
+
+See [Debug Logging Guide](debug-logging-guide.md) for complete details on:
+- What gets logged
+- How to read debug output
+- Common debugging scenarios
+- Performance considerations
+- Best practices
 
 ---
 
@@ -96,6 +154,57 @@ curl https://api.telegram.org/bot<YOUR_TOKEN>/getWebhookInfo
    - Verify condition: $json.message.photo !== undefined
    ```
 
+### "Could not download the receipt image" Error
+
+**Symptoms**:
+- Bot shows error: "Could not download the receipt image"
+- Error occurs after "Processing..." message
+- Message mentions: "The resource you are requesting could not be found"
+
+**Causes & Solutions**:
+
+1. **Photo Expired or Deleted**
+   ```
+   Solution:
+   - Telegram file links expire after ~1 hour
+   - Ensure workflow processes immediately
+   - Don't test with old messages
+   - Send a fresh photo to test
+   ```
+
+2. **Incorrect Download Node Configuration**
+   ```
+   Solution:
+   - Open workflow in n8n
+   - Click "Download Receipt" node
+   - Verify parameters:
+     * Resource: file
+     * Operation: get
+     * File ID: Expression referencing photo array
+   ```
+
+3. **Bot Permissions Issue**
+   ```
+   Solution:
+   - Regenerate bot token in BotFather
+   - Update token in n8n credentials
+   - Reactivate the workflow
+   ```
+
+4. **Photo Sent as Document**
+   ```
+   Solution:
+   - Send photo using "Send Photo" option
+   - NOT "Send File" or "Attach Document"
+   - Photo should appear inline in chat
+   ```
+
+**Diagnostic Steps**:
+1. Check n8n execution log for exact error message
+2. Verify bot token is valid: `curl https://api.telegram.org/bot<TOKEN>/getMe`
+3. Test with a newly taken photo (not forwarded/old)
+4. Ensure photo is sent as image, not document
+
 ### Bot Responds Slowly
 
 **Solutions**:
@@ -108,11 +217,147 @@ curl https://api.telegram.org/bot<YOUR_TOKEN>/getWebhookInfo
 
 ## OpenAI / Receipt Analysis Issues
 
+### "Welcome to the OpenAI API" or Configuration Error
+
+**Symptoms**:
+- Bot shows error: "OpenAI API configuration issue"
+- Error mentions: "Welcome to the OpenAI API! Documentation is available..."
+- Workflow fails at "Analyze Receipt with AI" node
+- Error about verifying API configuration or GPT-4 Vision access
+
+**Causes & Solutions**:
+
+1. **Incorrect OpenAI Node Configuration**
+   ```
+   Solution:
+   - Open workflow in n8n
+   - Click "Analyze Receipt with AI" node
+   - Verify configuration:
+     * Resource: image
+     * Operation: analyze (langchain node) or analyzeImage (legacy node)
+     * Model: gpt-4-vision-preview (or gpt-4o)
+     * Input Type: binary
+     * Input Data Field Name: data
+   - Note: The workflow supports both node types
+   - Save and reactivate workflow
+   ```
+
+2. **Invalid or Missing API Key**
+   ```
+   Solution:
+   - Go to n8n Credentials
+   - Edit OpenAI API credential
+   - Verify API key starts with "sk-"
+   - Test key at: https://platform.openai.com/api-keys
+   - Generate new key if needed
+   ```
+
+3. **GPT-4 Vision Not Enabled**
+   ```
+   Solution:
+   - Visit https://platform.openai.com/account/limits
+   - Check if GPT-4 Vision is available
+   - May need to add credits or upgrade tier
+   - Minimum $5 credit usually required
+   ```
+
+4. **Insufficient OpenAI Credits**
+   ```
+   Solution:
+   - Check balance at: https://platform.openai.com/account/billing
+   - Add payment method if not present
+   - Add credits (minimum $5 recommended)
+   - Each receipt analysis costs ~$0.01-0.02
+   ```
+
+**Diagnostic Steps**:
+1. Check n8n execution log to see the exact API response
+2. Verify API key in OpenAI dashboard
+3. Test API key with curl:
+   ```bash
+   curl https://api.openai.com/v1/models \
+     -H "Authorization: Bearer YOUR_API_KEY"
+   ```
+4. Confirm GPT-4 Vision access and credits
+
+### "No response received from OpenAI API" (but API call succeeded)
+
+**Symptoms**:
+- Error: "No response received from OpenAI API. Please check your API key and credits."
+- OpenAI node shows successful execution with valid response
+- Workflow fails at "Parse and Validate Data" node
+- n8n execution log shows OpenAI returned valid data
+
+**Cause**:
+- The OpenAI node response structure changed between node versions
+- Legacy node: response at `json.text` or `json.message`
+- Langchain node: response at `json.content[0].text`
+
+**Solution**:
+```
+This should be automatically handled by the workflow code.
+
+If you still see this error:
+1. Check n8n execution log for the exact response structure
+2. Verify the "Parse and Validate Data" node has updated code
+3. The code should check for both:
+   - item.json.content[0].text (langchain node)
+   - item.json.text or item.json.message (legacy node)
+4. Update to latest workflow version from repository
+```
+
+### "No valid text response from OpenAI" with jsonKeys: ["0"]
+
+**Symptoms**:
+- Error: "No valid text response from OpenAI. Structure: {"hasContent":false,...,"jsonKeys":["0"]}"
+- Workflow fails at "Parse and Validate Data" node
+- OpenAI node shows successful response with valid JSON
+- Error shows "jsonKeys":["0"] indicating an array structure
+
+**Cause**:
+- OpenAI Langchain node returns a double-nested array structure: `[[{...}]]`
+- The Parse and Validate Data node was expecting a single-level structure
+- When accessing `item.json.content`, it's actually accessing the array wrapper
+
+**Solution**:
+```
+This issue is now fixed in the current version of the workflow.
+
+The Parse and Validate Data node now:
+1. Checks if item.json is an array
+2. Extracts the first element: item.json[0]
+3. Then accesses the content from the extracted object
+
+To fix manually:
+1. Edit "Parse and Validate Data" node
+2. Add this code after line 10:
+
+   // Handle case where item.json is an array (double-nested structure)
+   let responseData = item.json;
+   if (Array.isArray(item.json) && item.json.length > 0) {
+     responseData = item.json[0];
+   }
+
+3. Replace all occurrences of 'item.json' with 'responseData' in the response extraction section
+4. Save and test
+
+Or simply update to the latest workflow from the repository.
+```
+
+**Verification**:
+```bash
+# If you have the repository locally:
+npm test  # All tests should pass
+npm run sync  # Sync fixed code to workflow
+# Then import the updated workflow to n8n
+```
+
 ### "Failed to parse AI response as JSON"
 
 **Symptoms**:
 - Error message about JSON parsing
 - Workflow fails at "Parse and Validate Data" node
+- Error shows partial response text
 
 **Causes & Solutions**:
 
@@ -121,7 +366,7 @@ curl https://api.telegram.org/bot<YOUR_TOKEN>/getWebhookInfo
    Solution:
    - Already handled in code (strips markdown)
    - If persists, check OpenAI response in execution log
-   - May need to update prompt to emphasize "NO markdown"
+   - Response should be pure JSON, not wrapped in code blocks
    ```
 
 2. **Poor Quality Receipt Photo**
@@ -147,6 +392,107 @@ curl https://api.telegram.org/bot<YOUR_TOKEN>/getWebhookInfo
 console.log('AI Response:', aiResponse);
 // Check n8n execution logs for output
 ```
+
+### "Unexpected end of input" (SyntaxError)
+
+**Symptoms**:
+- Error: "Unexpected end of input [line 200]"
+- SyntaxError in Parse and Validate Data node (or other custom nodes)
+- Workflow fails to execute immediately upon triggering
+- Error occurs during code parsing, not execution
+
+**Cause**:
+- The workflow JSON contains malformed or incomplete JavaScript code
+- Usually caused by an older version of the sync script
+- The sync script extracted only part of the node code instead of the complete implementation
+
+**Solution**:
+```
+This issue is now fixed in the current version of the workflow.
+
+To fix:
+1. Update to the latest repository version
+2. Run: npm test  # Verify all tests pass
+3. Run: npm run sync  # Sync with updated sync script
+4. Import the updated workflow into n8n
+
+The sync script now correctly handles multi-function code structures.
+```
+
+**Manual Verification**:
+```bash
+# Check if sync script is updated
+grep -A 5 "Extract the actual code from a node JS file" scripts/sync-nodes.js
+
+# Should see: "for n8n Code nodes" in the comment
+# Old version said: "removes comments, exports, and function wrapper"
+```
+
+**If Issue Persists**:
+1. Delete the workflow in n8n completely
+2. Re-import from the fresh `workflows/receipt-processing.json`
+3. Check execution logs for any remaining syntax errors
+4. Verify all 3 custom nodes load without errors:
+   - Parse and Validate Data
+   - Merge Folder ID
+   - Format Error Message
+
+### "Cannot read properties of undefined (reading 'data')"
+
+**Symptoms**:
+- Error: "Cannot read properties of undefined (reading 'data') [line 118]"
+- TypeError in Parse and Validate Data node
+- Workflow fails after OpenAI successfully analyzes the receipt
+- Receipt image not uploaded to Google Drive
+
+**Cause**:
+- The Langchain OpenAI node returns only the AI's text response and doesn't preserve binary data
+- The Parse and Validate Data node was trying to access `item.binary.data` from the current item
+- Since the AI node doesn't pass through binary data, `item.binary` was undefined
+
+**Solution**:
+```
+This issue is now fixed in the current version of the workflow.
+
+The Parse and Validate Data node now:
+1. Retrieves binary data from the "Download Receipt" node directly
+2. Uses $node['Download Receipt'].binary.data instead of item.binary.data
+3. Includes proper null checking with optional chaining
+4. Provides clear error message if binary data is missing
+
+To fix manually:
+1. Edit "Parse and Validate Data" node
+2. Find the line: binary: { data: item.binary.data }
+3. Replace with:
+
+   // Get binary data from Download Receipt node
+   const downloadReceiptNode = $node['Download Receipt'];
+   const binaryData = downloadReceiptNode?.binary?.data;
+
+   if (!binaryData) {
+     throw new Error('Receipt image data is missing. The image may not have been downloaded properly.');
+   }
+
+   // Then use binaryData in the return statement:
+   binary: { data: binaryData }
+
+4. Save and test
+
+Or simply update to the latest workflow from the repository.
+```
+
+**Verification**:
+```bash
+# If you have the repository locally:
+npm test  # All 41 tests should pass
+npm run sync  # Sync fixed code to workflow
+# Then import the updated workflow to n8n
+```
+
+**Related Changes**:
+- Added regression tests to prevent future issues
+- Refactored code with helper function `getBinaryDataFromDownloadNode()`
+- Improved error messages for debugging
 
 ### "Invalid or missing total_cost in receipt"
 
@@ -354,6 +700,149 @@ console.log('AI Response:', aiResponse);
 ---
 
 ## Google Drive Issues
+
+### "Invalid Value" Error When Checking for Folder (Error 400)
+
+**Symptoms**:
+- Error: "Bad request - please check your parameters"
+- Error description: "Invalid Value"
+- Error location: "q" parameter (query parameter)
+- Workflow fails at "Check Drive Folder Exists" node
+- Error code: 400
+
+**Example Error**:
+```json
+{
+  "error": {
+    "code": 400,
+    "message": "Invalid Value",
+    "errors": [
+      {
+        "message": "Invalid Value",
+        "domain": "global",
+        "reason": "invalid",
+        "location": "q",
+        "locationType": "parameter"
+      }
+    ]
+  }
+}
+```
+
+**Cause**:
+- The "Check Drive Folder Exists" node had an incorrect parameter name or query expression format
+- Google Drive API v3 expects the query parameter to be named `q` (not `queryString`)
+- The expression used to construct the query string had incorrect quote escaping
+
+**Solution (Fixed)**:
+```
+The workflow has been updated with the correct configuration.
+
+The "Check Drive Folder Exists" node now uses:
+1. Parameter name: "q" (correct for Google Drive API v3)
+2. Correct expression syntax with proper quote escaping:
+   {{ 'name=\'' + $json.folder_name + '\' and mimeType=\'application/vnd.google-apps.folder\' and trashed=false' }}
+
+To apply the fix:
+1. Update to the latest workflow from the repository
+2. Import the updated workflows/receipt-processing.json into n8n
+3. Test by sending a receipt photo
+
+The query string will now correctly construct:
+name='Expenses_November_2025' and mimeType='application/vnd.google-apps.folder' and trashed=false
+```
+
+**Verification**:
+```
+After importing the fixed workflow:
+1. Send a test receipt photo via Telegram
+2. The workflow should successfully search for/create the monthly folder
+3. No "Invalid Value" error should occur at the "Check Drive Folder Exists" node
+```
+
+### "fields.join is not a function" Error (TypeError)
+
+**Symptoms**:
+- Error: "TypeError: fields.join is not a function"
+- Workflow fails at "Check Drive Folder Exists" or "Check Spreadsheet Exists" node
+- Error occurs in Google Drive node's internal prepareQueryString function
+- No Telegram error notification sent to user
+
+**Example Error**:
+```json
+{
+  "errorMessage": "fields.join is not a function",
+  "errorDetails": {},
+  "n8nDetails": {
+    "n8nVersion": "1.118.2 (Self Hosted)",
+    "stackTrace": [
+      "TypeError: fields.join is not a function",
+      "    at prepareQueryString (/usr/local/lib/node_modules/n8n/node_modules/.../utils.ts:13:25)",
+      "    at ExecuteContext.execute (...search.operation.ts:327:40)",
+      ...
+    ]
+  }
+}
+```
+
+**Root Cause**:
+The Google Drive node (v3) expects the `fields` parameter to be passed in a specific format or not at all. The workflow was incorrectly passing `fields` as a string in the options object:
+```json
+"options": {
+  "fields": "files(id, name)"  // ❌ This causes the error
+}
+```
+
+The internal Google Drive helper code tries to call `.join()` on this value, which fails because strings don't have a `.join()` method (only arrays do).
+
+**Solution**:
+```
+The workflow has been updated to remove the problematic fields parameter.
+
+The "Check Drive Folder Exists" and "Check Spreadsheet Exists" nodes now use:
+"options": {}  // Empty options - fields are returned by default
+
+To apply the fix:
+1. Update to the latest version from the repository
+2. Import the updated workflows/receipt-processing.json into n8n
+3. Test by sending a receipt photo
+4. The workflow should now complete successfully without errors
+```
+
+**Why Error Notifications Weren't Sent**:
+The error handler has been improved to:
+1. Specifically recognize this error pattern
+2. Send user-friendly Telegram notifications for Google Drive configuration errors
+3. Validate that chat_id is available before attempting to send messages
+4. Throw descriptive errors in n8n logs if notifications can't be sent
+
+**Verification**:
+```bash
+# After importing the latest version:
+1. Send a test receipt photo via Telegram
+2. The workflow should successfully check for/create folders and spreadsheets
+3. If any errors occur, you should receive a Telegram notification
+4. No "fields.join is not a function" error should occur
+```
+
+**If You Still See This Error**:
+```
+1. Verify you're using the latest workflow:
+   - Check README.md for current version
+   - Re-download workflows/receipt-processing.json
+   - Delete old workflow in n8n
+   - Import fresh workflow
+   - Reconfigure credentials
+
+2. Check node configuration:
+   - Open "Check Drive Folder Exists" node
+   - Verify "options" is empty: {}
+   - Same for "Check Spreadsheet Exists" node
+
+3. Check n8n version:
+   - This workflow requires n8n v1.0 or later
+   - Update n8n if needed: npm install -g n8n@latest
+```
 
 ### Folder Not Creating Automatically
 

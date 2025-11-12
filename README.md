@@ -68,11 +68,12 @@ See [Configuration Guide](docs/configuration.md) for detailed setup instructions
 
 ### 4. Update Workflow Settings
 
-In both workflows, update:
+In the weekly summary workflow, update:
 
-- **Spreadsheet ID**: Replace `YOUR_SPREADSHEET_ID` with your Google Sheets ID
 - **Email Recipients**: Update email address in weekly summary workflow
 - **Telegram Chat Filters** (optional): Restrict to specific users/chats
+
+**Note**: The receipt processing workflow now automatically creates and manages Google Sheets files for each month, so no manual spreadsheet ID configuration is required.
 
 ### 5. Activate Workflows
 
@@ -87,7 +88,7 @@ In both workflows, update:
 ```
 Telegram Message → Photo Check → Processing Message → Download Receipt
 → AI Analysis → Data Validation → Drive Folder Check/Create
-→ Upload Receipt → Sheet Check/Create → Append Data → Update Summary
+→ Spreadsheet Check/Create → Upload Receipt → Append Data → Update Summary
 → Success Message
 ```
 
@@ -117,10 +118,11 @@ Schedule Trigger (Monday 9 AM) → Calculate Date Range
 4. Validates and normalizes extracted data
 5. Organizes by month (e.g., "Expenses_January_2025")
 6. Creates Google Drive folders if needed
-7. Uploads receipt with unique filename
-8. Creates/updates Google Sheets with transaction
-9. Updates summary formulas
-10. Sends confirmation with details and receipt link
+7. Creates Google Sheets spreadsheet file if needed (e.g., "Expenses - January 2025")
+8. Uploads receipt with unique filename
+9. Creates/updates Google Sheets with transaction
+10. Updates summary formulas
+11. Sends confirmation with details and receipt link
 
 **Error Handling**:
 - Receipt parsing errors: Suggests better photo quality
@@ -262,6 +264,8 @@ For detailed troubleshooting, see [Troubleshooting Guide](docs/troubleshooting.m
 - [Setup Guide](docs/setup-guide.md): Step-by-step installation instructions
 - [Configuration Guide](docs/configuration.md): Credential and environment setup
 - [Troubleshooting Guide](docs/troubleshooting.md): Common issues and solutions
+- [Debug Logging Guide](docs/debug-logging-guide.md): Using debug logs to troubleshoot issues
+- [Custom Code Nodes](nodes/README.md): Development guide for custom code nodes
 - [Workflow Diagram](assets/workflow-diagram.md): Visual flow representation
 - [Google Sheets Template](examples/google-sheets-template.md): Sheet structure reference
 
@@ -308,24 +312,120 @@ Potential improvements:
 - [ ] Expense approval workflow
 - [ ] Receipt OCR fallback option
 
+## Development
+
+### Custom Code Nodes
+
+Custom code nodes are extracted into separate JavaScript files in the `nodes/` directory for better maintainability and testability. Each node has corresponding unit tests in the `tests/` directory.
+
+#### Available Commands
+
+```bash
+# Install dependencies
+npm install
+
+# Run tests
+npm test
+
+# Run tests in watch mode
+npm test:watch
+
+# Run tests with coverage
+npm test:coverage
+
+# Check which nodes need syncing
+npm run sync:check
+
+# Sync node code to workflow (runs tests first)
+npm run sync
+
+# Sync with debug logging enabled (for troubleshooting)
+npm run sync:debug
+```
+
+#### Debug Logging
+
+When troubleshooting issues in production, you can enable debug logging to see detailed execution information in n8n logs:
+
+```bash
+# Sync workflow with debug logs enabled
+npm run sync:debug
+```
+
+This will inject console.log statements with:
+- **Timestamps**: Each log includes an ISO timestamp
+- **[DEBUG] prefix**: Easy to filter in n8n execution logs
+- **Execution flow**: Start/end of execution, major processing steps
+- **State information**: Variable values, error details, data structures
+- **Error context**: Logs before errors show what led to the failure
+
+Debug logs appear in n8n's execution log output for each workflow run.
+
+**When to use debug logging:**
+- Investigating intermittent failures
+- Understanding data flow issues
+- Troubleshooting OpenAI response parsing
+- Debugging production errors
+
+**Important**: After debugging, sync back without logs using `npm run sync` to remove debug output from production.
+
+#### Making Changes to Nodes
+
+1. **Edit the node code** in `nodes/` directory
+2. **Update tests** in `tests/` directory
+3. **Run tests** to ensure they pass: `npm test`
+4. **Sync to workflow**: `npm run sync`
+5. **Import workflow** into n8n and test
+
+See [nodes/README.md](nodes/README.md) for detailed documentation.
+
+### Project Structure
+
+```
+expense-tracker-n8n/
+├── nodes/                    # Custom code node implementations
+│   ├── parse-and-validate.js
+│   ├── merge-folder-id.js
+│   ├── format-error.js
+│   └── README.md
+├── tests/                    # Unit tests for nodes
+│   ├── parse-and-validate.test.js
+│   ├── merge-folder-id.test.js
+│   └── format-error.test.js
+├── scripts/                  # Automation scripts
+│   └── sync-nodes.js        # Syncs code to workflow
+├── workflows/                # n8n workflow JSON files
+│   ├── receipt-processing.json
+│   └── weekly-summary.json
+├── docs/                     # Documentation
+└── package.json              # Node.js dependencies
+```
+
 ## Contributing
 
 Contributions are welcome! Please follow these guidelines:
 
 1. Fork the repository
 2. Create a feature branch: `git checkout -b feature/your-feature`
-3. Make your changes
-4. Test thoroughly with your n8n instance
-5. Commit with clear messages: `git commit -m "Add feature: description"`
-6. Push to your fork: `git push origin feature/your-feature`
-7. Open a Pull Request
+3. Make your changes to the appropriate files
+4. If modifying custom code nodes:
+   - Edit files in `nodes/` directory
+   - Update or add tests in `tests/` directory
+   - Run `npm test` to ensure tests pass
+   - Run `npm run sync` to update workflow
+5. Test thoroughly with your n8n instance
+6. Commit with clear messages: `git commit -m "Add feature: description"`
+7. Push to your fork: `git push origin feature/your-feature`
+8. Open a Pull Request
 
 ### Development Guidelines
 
 - Follow n8n workflow best practices
 - Add clear node descriptions
+- Write unit tests for custom code nodes
 - Update documentation for new features
 - Test error handling scenarios
+- Run tests before syncing: `npm test`
 - Maintain backward compatibility
 
 ## License
@@ -344,16 +444,13 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - **Discussions**: [GitHub Discussions](https://github.com/yourusername/expense-tracker-n8n/discussions)
 - **n8n Community**: [n8n Community Forum](https://community.n8n.io/)
 
-## Changelog
+## Version
 
-### Version 1.0.0 (Initial Release)
-- Receipt processing via Telegram
-- AI-powered data extraction
-- Google Drive integration
-- Google Sheets tracking
-- Weekly email summaries
-- Comprehensive error handling
-- Month-based organization
+**Current Version:** 0.0.11
+
+This project is in **alpha stage** (v0.0.x). Versions increment by 0.0.1 for each change until explicitly upgraded to v1.0.0.
+
+**Version Policy:** Detailed changelogs will be maintained starting from v1.0.0. During the alpha phase, changes are tracked in git commit history.
 
 ---
 

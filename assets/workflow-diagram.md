@@ -137,6 +137,7 @@ Visual representation of both expense tracking workflows.
 │ Format Error Message        │
 │ - Check error type          │
 │ - Create user-friendly msg  │
+│ - File download error?      │
 │ - Receipt parsing error?    │
 │ - Google API error?         │
 │ - Network error?            │
@@ -145,11 +146,21 @@ Visual representation of both expense tracking workflows.
          │
          ▼
 ┌─────────────────────────────┐
-│ Delete Processing Message   │
-│ (Remove "Processing...")    │
-└────────┬────────────────────┘
-         │
-         ▼
+│ Processing Message Exists?  │
+│ (Check if msg was sent)     │
+└───┬──────────────────────┬──┘
+    │                      │
+   YES                    NO
+    │                      │
+    ▼                      │
+┌──────────────────────┐   │
+│ Delete Processing    │   │
+│ Message              │   │
+└────────┬─────────────┘   │
+         │                 │
+         └────────┬────────┘
+                  │
+                  ▼
 ┌─────────────────────────────┐
 │ Send Error Message          │
 │ ❌ User-friendly error      │
@@ -165,8 +176,12 @@ Visual representation of both expense tracking workflows.
 - Parse and Validate → Format Error
 - Check Drive Folder → Format Error
 - Create Drive Folder → Format Error
+- Merge Folder ID → Format Error
 - Upload Receipt → Format Error
 - Append to Sheets → Format Error
+- Add Sheet Headers → Format Error
+- Update Summary Section → Format Error
+- Delete Processing Message → Format Error
 
 ---
 
